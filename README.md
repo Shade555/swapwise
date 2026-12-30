@@ -1,69 +1,79 @@
 # Swapwise
 
-**Which battery should leave the station right now?** Ravi needs 38 km. Priya needs 56 km. The fullest battery is the only one that can cover Priya's trip. Swapwise gives Ravi the 51 km pack and keeps the 59 km pack available.
+**Ravi needs 58 km. Priya needs 78 km. Which two batteries should leave first?**
 
-[Open the interactive demo](https://shade555.github.io/swapwise/) · [Pitch and validation plan](docs/pitch.md) · [HackSmart 2.0, Track 1](https://spaces.geekroom.co.in/hackathons/hacksmart-2)
+Five packs are fully charged. Only two can meet Priya’s trip together. Swapwise recommends a 70 km pair for Ravi, explains the choice, and checks that both batteries coming back and both going out match the handover.
 
-This independent prototype uses fictional people, stations, packs, mount rules and energy estimates. It does not connect to Battery Smart, control real batteries or certify a vehicle's range.
+[Try the demo](https://shade555.github.io/swapwise/) · [Operating research](docs/research.md) · [Pitch guide](docs/pitch.md) · [HackSmart 2.0, Track 1](https://spaces.geekroom.co.in/hackathons/hacksmart-2)
 
-## Try it in 90 seconds
+This independent prototype models the one-pack and two-pack exchanges described in [Battery Smart’s draft prospectus, printed p. 253](https://www.sebi.gov.in/sebi_data/attachdocs/dec-2026/1798523345659.PDF#page=258). People, pack readings, release events and trip outcomes are fictional. There is no live Battery Smart integration. Do not use this prototype for physical dispatch.
 
-1. Open **Swap desk** and click **Why this battery?** Compare B-204 to B-107. The number of other requests that could be served falls from two to one if Ravi takes B-107.
-2. Change the trip distance or load. The desk updates immediately. Return to 38 km and Medium. Confirm the swap. Priya gets the only remaining recommendation for her 56 km trip.
-3. Choose **Neha Verma** from the queue. Her e-cart needs 46 km at heavy load. The best local fit gives only 37 km. Select **Simulate delivery** to add B-810 from another demo station, then confirm its 48 km recommendation. Try 100 km for the case where even a transfer cannot help.
-4. Open **Shift log** to inspect receipts or export JSON. **Reset demo** restores the station in this browser.
-5. Open **Impact lab** to change the visible queue, battery compatibility or sample. Try universal mounts to see when a simpler method is just as good.
+## Try it in two minutes
 
-## Run locally
+1. In **Swap desk**, open **Why this pair?** Compare B-204 + B-318 with B-107 + B-512. The latter leaves only one other request feasible. The recommended pair leaves two.
+2. Choose **Verify swap**. Try a wrong ID, then check R-110 and R-111, followed by B-204 and B-318. A keyboard scanner can enter an ID followed by Enter. **Simulate remaining scans** fills the demo IDs. Confirm once. Inspect both sides of the exchange in **Shift log** or download the JSON.
+3. Return to the desk. Priya has an exact 78 km match with a visible stress warning. Choose Amit to see a one-pack scooter swap.
+4. Select Neha. Her heavy-load request is on hold. Advance 14 simulated minutes to see two charged packs clear and the match recompute. Try a 100 km heavy trip to see the no-forecast case.
+5. Open **Impact lab**. Change energy use, queue preview or seed. Under **Trip replay**, check the six sample readings and inspect two disagreements with the rule. The sample includes one reserve miss and one conservative hold.
+6. **Reset demo** restores the starting requests and inventory for this browser.
 
-Use Node.js 24 or later, npm and a modern browser on localhost or HTTPS. No credentials or backend services are required.
+## Run and verify
+
+Use Node.js 24 or later and a modern browser on localhost or HTTPS. No credentials or backend services are required.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the local address printed by Vite. For a rehearsal without internet, run the production build and preview on the presentation laptop. All assets are local.
+Open the address printed by Vite. For a local presentation, build and preview on the presentation laptop. Fonts, icons and artwork ship with the app.
 
 ```sh
 npm test
 npm run benchmark
+npm run benchmark -- --sweep
 npm run build
 npm run preview
 ```
 
-## How a decision works
+## How allocation works
 
-1. Filter out issued, charging, inspection, incompatible and invalid packs. This demo assumes upstream hardware marks dispatchable packs ready. A dual mount can serve either vehicle in the model.
-2. Estimate range in whole kilometres, rounded down. SOC and SOH below are fractions. The constants are examples awaiting calibration.
+- **Eligibility.** Exclude incomplete charge, missing or invalid capacity, stale or uncleared data, inspection, charging and previously issued stock. A scooter needs one pack and a rickshaw needs two distinct packs. All cleared stock belongs to one compatible demo pool.
+- **Range.** Use the lower of health-adjusted nominal capacity and a simulated field estimate. Assume the weaker pack limits equal contributions. Round down after accounting for the energy reserve and extra demand.
 
-   ```text
-   available Wh = 3000 × SOC × SOH × 0.90
-   estimated km = floor(available Wh / (Wh per km × 1.10))
-   light / medium / heavy = 34 / 41 / 49 Wh per km
-   ```
+  ```text
+  pack Wh = min(2,500 × health fraction, field Wh)
+  range km = floor(weakest pack Wh × pack count × 0.90 / (Wh per km × 1.10))
+  light / medium / heavy = 17 / 20 / 24 Wh per km for a scooter
+  light / medium / heavy = 42 / 50 / 60 Wh per km for a rickshaw
+  ```
 
-3. For every suitable pack, remove it temporarily. Find a maximum matching between the remaining packs and the waiting drivers using augmenting paths. The score counts distinct feasible assignments. A pack can never cover two drivers at once. This is a forecast of what remains possible, not a reservation.
-4. Prefer the highest remaining coverage, then a dedicated mount, shorter sufficient range, fewer past cycles, and finally battery ID. The current driver always takes priority over hypothetical future demand. Cycle count only breaks ties. We make no battery lifespan claim.
-5. If no option fits, block issuance. Recheck the exact same rules against the simulated spare. If that also fails, keep the driver queued for station support.
-6. On confirmation, take a Web Lock, check the station revision, recompute the choice and save the receipt and inventory together in local storage. Tabs in one browser share demo state. Edits to trip inputs are drafts until a station transaction. This is a single-device demonstration.
+- **Queue.** For every qualifying set, remove it temporarily and maximize the number of waiting drivers who could still receive complete sets. Sort requests from highest to lowest per-pack energy requirement. Every pack used for a stricter request also qualifies for a looser one. A dynamic program tracks the fewest packs needed to cover each possible number of drivers. This property depends on the shared-pool assumption.
+- **Ties.** Prefer more covered requests at +20% consumption, including the current trip. Then favor the current trip's stressed range up to its requirement, a smaller capacity gap within the pair, shorter sufficient range, and fewer cycles. Sorted IDs make remaining ties deterministic.
+- **No match.** Hold the request. The forecast searches future demo clearance events for a complete fit. Advancing the simulation applies those events and recomputes the recommendation. It never issues a pack automatically.
+- **Handover.** Verify returned IDs before outgoing IDs. On confirmation, take a Web Lock, check the revision and recompute the match. Save the issued set and receipt together in local storage. Returned IDs remain on the receipt outside ready stock. Tabs share state in one browser profile. This version uses a separate storage key so old single-pack logs are left untouched.
 
-## Reproduce the comparison
+See the [engine](src/engine.ts), [station transactions](src/station.ts) and [tests](tests/engine.test.ts). With P packs and Q waiting drivers, there are at most P(P−1)/2 pairs. Each gets two O(Q²) queue checks after shared preprocessing. The benchmark times the decision function only. It excludes scans, rendering, data fetches and physical handling.
 
-The default seed (42) generates 250 batches of 12 packs and 12 requests. All methods see the same arrivals and use the same eligibility and range checks. Swapwise previews the next three waiting requests. The alternatives choose either the highest charge or the shortest sufficient estimated range. There is no replenishment, delivery or pack reuse during a batch.
+## Reproducible stress test
 
-| Mode | Highest charge | Shortest fit | Swapwise |
+Each seed generates 250 batches of 12 full packs and 12 requests. Vehicle types are equally likely. Scooter trips span 35–100 km and rickshaw trips 35–85 km. Packs do not recharge during a batch. Each method uses the same eligibility and range checks. Longest range picks the farthest-reaching set. Shortest fit minimizes total allocated capacity. Swapwise can see the next three requests by default. Previewing future arrivals is an optimistic assumption if drivers have not checked in.
+
+Each value counts requests that received a set **and** stayed within the modeled 10% reserve. The evaluation setting changes consumption after allocation. A reserve miss does not necessarily mean a vehicle stopped.
+
+| Consumption over base | Longest range | Shortest fit | Swapwise |
 | --- | ---: | ---: | ---: |
-| Mixed mounts | 2,204 | 2,362 | **2,401** |
-| Universal mounts | 2,300 | 2,525 | **2,525** |
+| Seed 42, base, out of 3,000 | 1,961 | 2,030 | 2,030 |
+| Seed 42, +15% | 1,840 | 1,687 | 1,909 |
+| Seed 42, +25% | 1,621 | 1,445 | 1,490 |
+| Seeds 1–30, base, out of 90,000 | 58,984 | 60,960 | 60,822 |
+| Seeds 1–30, +15% | 55,109 | 50,518 | 56,954 |
+| Seeds 1–30, +25% | 47,559 | 42,632 | 43,934 |
 
-Each value counts requests assigned a suitable pack out of 3,000 synthetic arrivals. These are modeled assignments. Real trip completion, reduced wear, operator time and revenue effects remain unmeasured. The universal scenario changes only the compatibility rules. It shows why real fleet compatibility must be verified before adopting a more complex algorithm.
+The policies trade stock conservation against margin. Swapwise's second scenario helps at moderate stress. The longest-range policy leads under higher stress. These synthetic comparisons do not measure Battery Smart performance. Our earlier mount-based results have been retired.
 
-The benchmark also times 1,000 decisions after warming up for each stock size. It excludes rendering, data access and physical swap time. The tests check the matching score against exhaustive enumeration on 200 small random instances.
+## Validate with readings
 
-## Engineering notes
+**Impact lab → Trip replay** runs [a local CSV check](src/audit.ts) for up to 5,000 rows. It compares estimated trip coverage on an issued set with measured energy use per pack. Use only authorized anonymized records. The app does not upload or persist pasted rows. See the [evidence table and pilot plan](docs/research.md) for limitations and the next checks.
 
-- [Decision engine](src/engine.ts) and [station transitions](src/station.ts) are independent of React.
-- [Simulation](src/sim.ts) shares the same decision code as the desk. [Tests](tests/engine.test.ts) include the published replay counts.
-- Each station can compute independently. For P packs and Q waiting drivers, trying every candidate with augmenting paths costs at most O(P²Q² + P log P) for positive Q. Bound the preview horizon for busy stations. Production would require an authoritative inventory service, authenticated operators, fresh telemetry and atomic cross-device reservations.
-- React, TypeScript and Vite power the UI. Icons come from Lucide and the Inter font is served locally through Fontsource. The battery render is AI-generated for this demo.
+Built with React, TypeScript and Vite. Icons by Lucide, Inter via Fontsource, and an AI-generated battery render created for the demo.

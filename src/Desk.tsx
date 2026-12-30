@@ -15,20 +15,32 @@ import {
   TriangleAlert,
   SlidersHorizontal,
   Check,
-  Truck,
+  Clock3,
   HeartPulse,
   CircleHelp,
 } from "lucide-react";
-import { decide, fits, range, whPerKm, eligible, type Pack } from "./engine.ts";
-import { type Driver, type Station, canDeliver, spare } from "./station.ts";
+
+import {
+  decide,
+  whPerKm,
+  eligible,
+  blockReason,
+  budget,
+  required,
+  consumption,
+  ids,
+  type Pack,
+} from "./engine.ts";
+import { type Driver, type Station, forecast } from "./station.ts";
 import { Dialog } from "./Dialog";
+import { Handover } from "./Handover";
 type Props = {
   station: Station;
   driver: Driver;
   select: (id: string) => void;
   edit: (d: Driver) => void;
-  confirm: (id: string) => void;
-  transfer: () => void;
+  confirm: (outgoing: string[], returned: string[]) => void;
+  advance: (expected: string) => void;
 };
 const loads = ["Light", "Medium", "Heavy"] as const;
 export function Desk({
@@ -37,70 +49,63 @@ export function Desk({
   select,
   edit,
   confirm,
-  transfer,
+  advance,
 }: Props) {
   const { inventory, queue } = station;
   const others = queue.filter((d) => d.id !== driver.id);
-  const result = decide(inventory, driver, others);
-  const { best, maximum, candidates } = result;
-  const [dialog, open] = useState<"queue" | "why" | "load" | Pack>();
+  const { best, maximum, candidates } = decide(inventory, driver, others);
+  const [dialog, open] = useState<
+    "queue" | "why" | "load" | "handover" | Pack
+  >();
   const [filter, setFilter] = useState("All batteries");
+  const count = required(driver);
+  const pair = count === 2;
+  const plan = !best && forecast(station, driver);
+  const alternative = candidates.find((c) => best && c.served < best.served);
   const protectedDriver =
-    best &&
-    others.find((d) => {
-      const options = inventory.filter(
-        (p) => eligible(p) && fits(p, d) && range(p, d.load) >= d.km,
-      );
-      return (
-        options.length === 1 &&
-        options[0] !== best.pack &&
-        candidates.some((c) => c.pack === options[0] && c.served < best.served)
-      );
-    });
-  const saved =
-    protectedDriver &&
-    inventory.find(
-      (p) =>
-        eligible(p) &&
-        fits(p, protectedDriver) &&
-        range(p, protectedDriver.load) >= protectedDriver.km,
+    alternative &&
+    others.find(
+      (d) =>
+        decide(
+          inventory.filter((p) => !best?.packs.includes(p)),
+          d,
+        ).best &&
+        !decide(
+          inventory.filter((p) => !alternative.packs.includes(p)),
+          d,
+        ).best,
     );
-  const description =
-    protectedDriver && saved
-      ? "Keeps " +
-        saved.id +
-        " available for " +
-        protectedDriver.name.split(" ")[0] +
-        "’s " +
-        protectedDriver.km +
-        " km trip."
-      : best && others.length
-        ? "Leaves matches for " +
-          best.served +
-          " of " +
-          others.length +
-          " other drivers."
-        : "Includes a 10% energy reserve.";
+  const description = protectedDriver
+    ? "Keeps a set for " +
+      protectedDriver.name.split(" ")[0] +
+      "’s " +
+      protectedDriver.km +
+      " km trip."
+    : best && others.length
+      ? "Leaves matches for " +
+        best.served +
+        " of " +
+        others.length +
+        " other drivers."
+      : "Includes a 10% energy reserve.";
   const setKm = (n: number) =>
     edit({ ...driver, km: Math.min(100, Math.max(1, n)) });
+  const selected = (p: Pack) => best?.packs.includes(p);
+  const matchable = (p: Pack) => candidates.some((c) => c.packs.includes(p));
   function status(p: Pack) {
-    if (p.status !== "Ready") return p.status;
-    if (!eligible(p)) return "Check data";
-    if (!fits(p, driver)) return "Incompatible";
-    if (p === best?.pack) return "Best match";
-    const diff = range(p, driver.load) - driver.km;
-    return diff < 0 ? "Short by " + -diff + " km" : "Eligible";
+    const reason = blockReason(p);
+    if (reason) return reason;
+    if (selected(p)) return "Best match";
+    if (matchable(p)) return "Eligible";
+    return pair ? "No fitting pair" : "Short range";
   }
   const rows = inventory
     .filter(
       (p) =>
         filter === "All batteries" ||
-        (filter === "Ready only"
-          ? eligible(p)
-          : candidates.some((c) => c.pack === p)),
+        (filter === "Ready only" ? eligible(p) : matchable(p)),
     )
-    .sort((a, b) => Number(b === best?.pack) - Number(a === best?.pack));
-  const canTransfer = canDeliver(station, driver);
+    .sort((a, b) => Number(!!selected(b)) - Number(!!selected(a)));
   return (
     <>
       <div className="panels">
@@ -125,7 +130,8 @@ export function Desk({
             <span>
               <strong>{driver.name}</strong>
               <small>
-                {driver.id} <b>·</b> {driver.vehicle}
+                {driver.id} <b>·</b> {driver.vehicle} · {count}{" "}
+                {pair ? "packs" : "pack"}
               </small>
             </span>
             <ChevronDown />
@@ -194,17 +200,22 @@ export function Desk({
         >
           {best ? (
             <>
-              <div className="art">
+              <div className={"art" + (pair ? " duo" : "")}>
                 <div />
+                {pair && <img className="backpack" src="./pack.png" alt="" />}
                 <img src="./pack.png" alt="" />
               </div>
               <div className="eyebrow">
                 <BadgeCheck />
-                Recommended battery
+                Recommended {pair ? "pair" : "battery"}
               </div>
-              <div className="battery">
-                <strong>{best.pack.id}</strong>
-                <span>Bay {best.pack.bay}</span>
+              <div className={"battery" + (pair ? " pair" : "")}>
+                <strong>{ids(best.packs)}</strong>
+              </div>
+              <div className="bays">
+                {pair ? "Bays" : "Bay"}{" "}
+                {best.packs.map((p) => p.bay).join(" + ")} ·{" "}
+                {pair ? "Both fully charged" : "Fully charged"}
               </div>
               <div className="metrics">
                 <div>
@@ -222,8 +233,7 @@ export function Desk({
                     Charge
                   </small>
                   <strong>
-                    {best.pack.charge}
-                    <em>%</em>
+                    100<em>%</em>
                   </strong>
                 </div>
                 <div>
@@ -232,28 +242,35 @@ export function Desk({
                     Health
                   </small>
                   <strong>
-                    {best.pack.health}
+                    {best.packs.map((p) => p.health).join(" / ")}
                     <em>%</em>
                   </strong>
                 </div>
               </div>
-              <div className="explain">
-                <Check />
-                <span>
-                  <strong>{best.km - driver.km} km to spare.</strong>{" "}
-                  {description}
-                </span>
-              </div>
+              {best.stressKm < driver.km ? (
+                <div className="explain caution">
+                  <TriangleAlert />
+                  <span>
+                    <strong>Limited margin.</strong> At +20% demand, range with
+                    reserve drops to {best.stressKm} km.
+                  </span>
+                </div>
+              ) : (
+                <div className="explain">
+                  <Check />
+                  <span>
+                    <strong>{best.km - driver.km} km to spare.</strong>{" "}
+                    {description}
+                  </span>
+                </div>
+              )}
               <div className="buttons">
-                <button
-                  className="primary"
-                  onClick={() => confirm(best.pack.id)}
-                >
-                  Confirm swap <ArrowRight />
+                <button className="primary" onClick={() => open("handover")}>
+                  Verify swap <ArrowRight />
                 </button>
                 <button className="secondary" onClick={() => open("why")}>
                   <Info />
-                  Why this battery?
+                  Why this {pair ? "pair" : "battery"}?
                 </button>
               </div>
             </>
@@ -263,30 +280,33 @@ export function Desk({
                 <TriangleAlert />
                 Swap on hold
               </div>
-              <h2>No suitable battery</h2>
+              <h2>No suitable {pair ? "pair" : "battery"}</h2>
               <p>
                 {maximum
-                  ? "The best compatible pack covers " +
+                  ? "Best available range is " +
                     maximum +
                     " km, " +
                     (driver.km - maximum) +
-                    " km short of the trip."
-                  : "No ready pack fits this vehicle."}{" "}
-                No battery will be issued.
+                    " km short."
+                  : "Insufficient cleared stock for this request."}{" "}
+                No batteries will be issued.
               </p>
-              {canTransfer ? (
+              {plan ? (
                 <>
                   <div className="explain">
-                    <Truck />
+                    <Clock3 />
                     <span>
-                      Sector 57 has {spare.id} with {range(spare, driver.load)}{" "}
-                      km of estimated range. Simulate bringing it here before
-                      confirming.
+                      <strong>Next possible match in {plan.wait} min.</strong>{" "}
+                      {ids(plan.best.packs)} could cover {plan.best.km} km if
+                      charging and clearance finish as forecast.
                     </span>
                   </div>
                   <div className="buttons">
-                    <button className="primary" onClick={transfer}>
-                      Simulate delivery <ArrowRight />
+                    <button
+                      className="primary"
+                      onClick={() => advance(ids(plan.best.packs))}
+                    >
+                      Simulate {plan.wait} min wait <ArrowRight />
                     </button>
                     <button className="secondary" onClick={() => open("why")}>
                       Check range
@@ -297,8 +317,8 @@ export function Desk({
                 <>
                   <div className="explain">
                     <Info />
-                    No suitable transfer available. Keep this request in the
-                    queue and refer the trip to station support.
+                    No forecast meets the request. Keep the driver in the queue
+                    and check with station support.
                   </div>
                   <div className="buttons">
                     <button className="primary" onClick={() => open("queue")}>
@@ -313,6 +333,40 @@ export function Desk({
             </>
           )}
         </section>
+      </div>
+      <div className="rail">
+        {queue.map((d) => {
+          const found = decide(inventory, d).best;
+          const wait = !found && forecast(station, d);
+          return (
+            <button
+              className={d === driver ? "active" : ""}
+              key={d.id}
+              onClick={() => select(d.id)}
+              aria-pressed={d === driver}
+            >
+              <div>
+                <strong>{d.name}</strong>
+                <small>
+                  {required(d)} {required(d) === 1 ? "pack" : "packs"} · {d.km}{" "}
+                  km · {d.load}
+                </small>
+              </div>
+              {wait ? (
+                <span className="tag short">
+                  <Clock3 />
+                  {wait.wait} min
+                </span>
+              ) : !found ? (
+                <span className="tag short">Hold</span>
+              ) : d === driver ? (
+                <Check />
+              ) : (
+                <ChevronRight />
+              )}
+            </button>
+          );
+        })}
       </div>
       <section className="panel inventory">
         <div className="row">
@@ -344,7 +398,7 @@ export function Desk({
                   "Bay",
                   "Charge",
                   "Health",
-                  "Est. range",
+                  "Capacity",
                   "Status",
                   "",
                 ].map((h) => (
@@ -356,7 +410,7 @@ export function Desk({
               {rows.map((p) => (
                 <tr
                   key={p.id}
-                  className={p === best?.pack ? "selected" : ""}
+                  className={selected(p) ? "selected" : ""}
                   onClick={() => open(p)}
                 >
                   <td>
@@ -375,25 +429,22 @@ export function Desk({
                     </div>
                   </td>
                   <td>{p.health}%</td>
-                  <td>
-                    {eligible(p) && fits(p, driver)
-                      ? range(p, driver.load) + " km"
-                      : "—"}
-                  </td>
+                  <td>{eligible(p) ? budget(p) + " Wh" : "—"}</td>
                   <td>
                     <span
                       className={
                         "tag " +
-                        (p === best?.pack
+                        (selected(p)
                           ? "chosen"
                           : status(p) === "Eligible"
                             ? "fit"
-                            : status(p).startsWith("Short")
+                            : status(p).startsWith("Short") ||
+                                status(p) === "No fitting pair"
                               ? "short"
                               : "")
                       }
                     >
-                      {p === best?.pack && <BadgeCheck />}
+                      {selected(p) && <BadgeCheck />}
                       {status(p)}
                     </span>
                   </td>
@@ -409,7 +460,16 @@ export function Desk({
           <p className="empty">No batteries match this filter.</p>
         )}
       </section>
-      {dialog && (
+
+      {dialog === "handover" && best && (
+        <Handover
+          driver={driver}
+          match={best}
+          onClose={() => open(undefined)}
+          confirm={confirm}
+        />
+      )}
+      {dialog && dialog !== "handover" && (
         <Dialog
           title={
             dialog === "queue"
@@ -449,12 +509,12 @@ export function Desk({
             <>
               <p>
                 Choose the load expected for the trip. Higher loads use more
-                energy in this demo.
+                energy in this demo for each {driver.vehicle}.
               </p>
               {loads.map((l) => (
                 <div className="entry" key={l}>
                   <strong>{l}</strong>
-                  {whPerKm[l]} Wh/km
+                  {whPerKm[driver.vehicle][l]} Wh/km
                 </div>
               ))}
               <p>
@@ -467,71 +527,93 @@ export function Desk({
                 {driver.name} · {driver.vehicle} · {driver.km} km ·{" "}
                 {driver.load} load
               </p>
-              <h3>1. Check trip coverage</h3>
+              <h3>1. Check the full set</h3>
               <p>
-                Only ready, compatible packs with enough estimated range
-                qualify. Each demo pack starts at 3,000 Wh rated capacity. We
-                reserve 10% of the available energy and add 10% to consumption.
+                This request needs {count} fully charged, cleared{" "}
+                {pair ? "packs" : "pack"}. Each demo pack gets the lower of
+                2,500 Wh × health and a simulated field estimate.{" "}
+                {pair
+                  ? "Both packs must carry an equal share, so the weaker pack limits the estimate."
+                  : ""}
               </p>
-              {(best?.pack ?? result.strongest) && (
+              {best ? (
                 <div className="formula">
-                  {(best?.pack ?? result.strongest)!.id} · 3,000 ×{" "}
-                  {(best?.pack ?? result.strongest)!.charge}% ×{" "}
-                  {(best?.pack ?? result.strongest)!.health}% × 90% ÷ (
-                  {whPerKm[driver.load]} × 1.10) ≈ {best?.km ?? maximum} km{" "}
-                  <small>Rounded down · Illustrative estimates</small>
+                  {best.packs.map((p) => (
+                    <div key={p.id}>
+                      {p.id} · {budget(p)} Wh
+                    </div>
+                  ))}
+                  <small>
+                    {Math.min(...best.packs.map(budget))} Wh × {count} × 90% ÷ (
+                    {consumption(driver)} × 1.10) = {best.km} km rounded down
+                  </small>
+                </div>
+              ) : (
+                <div className="formula">
+                  {maximum
+                    ? "Maximum available range is " + maximum + " km."
+                    : "A complete set is unavailable."}{" "}
+                  Forecasts never authorize a swap.
                 </div>
               )}
               <h3>2. Protect the queue</h3>
               <p>
-                For each possible choice, count how many other drivers could
-                still receive distinct suitable packs. Use the highest count.
-                Break ties by saving dual mounts, then longer ranges, then
-                choosing fewer cycles and finally battery ID.
+                Maximize the number of waiting drivers who could still get
+                complete sets. Among ties, prefer more trips covered at 20%
+                above base consumption, including this one. Then favor this
+                trip’s coverage, closer pack capacities, shorter range and fewer
+                combined cycles.
               </p>
-              {candidates.length ? (
-                candidates.map((c) => (
-                  <div className="entry" key={c.pack.id}>
-                    <strong>
-                      {c.pack.id} {c === best ? "✓" : ""}
-                    </strong>
-                    <span>{c.km} km</span>
-                    <span>{c.pack.mount}</span>
-                    <span>
-                      {c.served}/{others.length} waiting
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <p>No local pack qualifies.</p>
+              {best && (
+                <div className="formula">
+                  At +20% demand, this set covers {best.stressKm} km.{" "}
+                  {best.stressKm < driver.km
+                    ? "It would fall below the planned reserve."
+                    : "It retains the planned reserve."}
+                </div>
               )}
+              {candidates.map((c) => (
+                <div className="entry" key={ids(c.packs)}>
+                  <strong>
+                    {ids(c.packs)} {c === best ? "✓" : ""}
+                  </strong>
+                  <span>{c.km} km</span>
+                  <span>
+                    {c.served}/{others.length} waiting
+                  </span>
+                </div>
+              ))}
+              <small>
+                Demo estimates assume 10% energy reserve and 10% extra demand.
+                No live telemetry.
+              </small>
             </>
           ) : (
             <>
               <p>
-                {dialog.mount === "Dual"
-                  ? "Fits both vehicles"
-                  : dialog.mount + " only"}{" "}
-                · {dialog.cycles} cycles
+                {dialog.cycles} cycles · {dialog.health}% health ·{" "}
+                {dialog.charge}% charged
               </p>
               <div className="entry">
                 <strong>Station status</strong>
                 {dialog.status}
               </div>
               <div className="entry">
-                <strong>Charge</strong>
-                {dialog.charge}%
+                <strong>Upstream check</strong>
+                {dialog.release}
               </div>
               <div className="entry">
-                <strong>Health</strong>
-                {dialog.health}%
+                <strong>Health estimate</strong>
+                {dialog.health * 25} Wh
+              </div>
+              <div className="entry">
+                <strong>Field estimate</strong>
+                {dialog.fieldWh} Wh
               </div>
               <p>
                 {driver.name} · {status(dialog)}
-                {eligible(dialog) && fits(dialog, driver)
-                  ? " · " + range(dialog, driver.load) + " km estimated"
-                  : ""}
               </p>
+              <small>Simulated full-charge capacity and release data.</small>
             </>
           )}
         </Dialog>

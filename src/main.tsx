@@ -16,16 +16,18 @@ import {
 import {
   initial,
   issue,
-  deliver,
+  advance,
   type Station,
   type Driver,
 } from "./station.ts";
+import { ids, required } from "./engine.ts";
 import { Desk } from "./Desk";
 import { Lab } from "./Lab";
 import "@fontsource-variable/inter";
 import "./style.css";
+import "./v2.css";
 
-const key = "swapwise:demo:v1";
+const key = "swapwise:demo:v2";
 function readStation(): Station {
   const data = localStorage.getItem(key);
   return data ? JSON.parse(data) : initial();
@@ -102,7 +104,10 @@ function App() {
               <button
                 key={label}
                 aria-current={tab === i ? "page" : undefined}
-                onClick={() => setTab(i)}
+                onClick={() => {
+                  setToast("");
+                  setTab(i);
+                }}
               >
                 <Icon />
                 {label}
@@ -132,18 +137,25 @@ function App() {
         {tab === 0 &&
           (driver ? (
             <Desk
+              key={station.revision + driver.id}
               station={{ ...station, queue }}
               driver={driver}
-              select={setDriverId}
+              select={(id) => {
+                setToast("");
+                setDriverId(id);
+              }}
               edit={(d) => setDrafts({ ...drafts, [d.id]: d })}
-              confirm={(id) =>
+              confirm={(outgoing, returned) =>
                 commit(
-                  (s) => issue(s, driver, id),
-                  id + " issued to " + driver.name,
+                  (s) => issue(s, driver, outgoing, returned),
+                  outgoing.join(" + ") + " issued to " + driver.name,
                 )
               }
-              transfer={() =>
-                commit((s) => deliver(s, driver), "B-810 delivered to bay 08")
+              advance={(expected) =>
+                commit(
+                  (s) => advance(s, driver, expected),
+                  "Demo clock advanced. Inventory rechecked.",
+                )
               }
             />
           ) : (
@@ -166,7 +178,7 @@ function App() {
       {reset && (
         <Dialog title="Reset demo station?" onClose={() => setReset(false)}>
           <p>
-            This restores four driver requests and seven batteries. It clears
+            This restores four driver requests and nine batteries. It clears
             this browser’s demo receipts and trip edits.
           </p>
           <div className="buttons">
@@ -199,7 +211,10 @@ function Log({ station, back }: { station: Station; back: () => void }) {
         <div className="empty">
           <UsersRound />
           <h2>No swaps yet</h2>
-          <p>Confirm a swap at the desk to see the decision record here.</p>
+          <p>
+            Verify a return and issue a set at the desk to see the decision
+            record here.
+          </p>
           <button className="primary" onClick={back}>
             Go to swap desk
           </button>
@@ -225,7 +240,7 @@ function Log({ station, back }: { station: Station; back: () => void }) {
           </div>
           {station.log.map((r) => (
             <button className="entry" key={r.time} onClick={() => set(r.time)}>
-              <strong>{r.pack.id}</strong>
+              <strong>{ids(r.packs)}</strong>
               <span>{r.driver.name}</span>
               <span>
                 {r.driver.km} km · {r.driver.load}
@@ -238,11 +253,23 @@ function Log({ station, back }: { station: Station; back: () => void }) {
       )}
       {item && (
         <Dialog
-          title={"Swap receipt · " + item.pack.id}
+          title={"Swap receipt · " + ids(item.packs)}
           onClose={() => set(undefined)}
         >
           <p>
-            {new Date(item.time).toLocaleString()} · Bay {item.pack.bay}
+            {new Date(item.time).toLocaleString()} · {required(item.driver)}{" "}
+            returned
+          </p>
+          <div className="formula">
+            Returned {item.returned.join(" + ")}
+            <small>Issued {ids(item.packs)}</small>
+          </div>
+          <p>
+            {item.packs
+              .map(
+                (p) => p.id + " · bay " + p.bay + " · " + p.health + "% health",
+              )
+              .join(" / ")}
           </p>
           <h3>
             {item.driver.name} · {item.driver.id}
@@ -252,9 +279,9 @@ function Log({ station, back }: { station: Station; back: () => void }) {
             load
           </p>
           <p>
-            {item.pack.charge}% charge and {item.pack.health}% health gave{" "}
-            {item.km} km of estimated range with reserve. This left{" "}
-            {item.km - item.driver.km} km beyond the request.
+            Estimated range with reserve was {item.km} km, leaving{" "}
+            {item.km - item.driver.km} km beyond this request. At 20% above base
+            consumption the estimate was {item.stressKm} km.
           </p>
           <p>
             After allocation, {item.served} of {item.waiting} other drivers
